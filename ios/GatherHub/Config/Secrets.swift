@@ -9,7 +9,7 @@ import Foundation
 /// server-side auth). They are safe to commit.
 ///
 /// Anything truly secret (Clerk secret key, webhook signing secret,
-/// Resend API key, etc.) lives in the Convex deployment environment,
+/// Paperboy API key, etc.) lives in the Convex deployment environment,
 /// never in this file.
 enum Secrets {
 
