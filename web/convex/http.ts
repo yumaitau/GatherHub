@@ -132,7 +132,10 @@ const uploadUrl = httpAction(async (ctx, request) => {
  */
 const emailUnsubscribe = httpAction(async (ctx, request) => {
   const token = new URL(request.url).searchParams.get("token");
-  const secret = process.env.UNSUBSCRIBE_SECRET ?? process.env.RESEND_API_KEY;
+  const secret =
+    process.env.UNSUBSCRIBE_SECRET ??
+    process.env.PAPERBOY_API_KEY ??
+    process.env.RESEND_API_KEY;
   if (!token || !secret) {
     return htmlPage("This unsubscribe link is invalid or has expired.");
   }
