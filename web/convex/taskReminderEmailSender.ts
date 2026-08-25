@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 import { internalAction } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
+import { paperboyConfig, sendPaperboyEmail } from "./lib/paperboy";
 
 const listQueued = makeFunctionReference<
   "query",
@@ -23,8 +24,8 @@ const markReminder = makeFunctionReference<
 export const sendQueued = internalAction({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const resendApiKey = process.env.RESEND_API_KEY;
-    const resendFrom =
+    const paperboy = paperboyConfig();
+    const fromEmail =
       process.env.TASK_REMINDER_FROM_EMAIL ?? process.env.RESEND_FROM_EMAIL;
     const endpoint =
       process.env.TASK_REMINDER_EMAIL_WEBHOOK_URL ??
@@ -33,7 +34,7 @@ export const sendQueued = internalAction({
     const queued = await ctx.runQuery(listQueued, {
       limit: args.limit ?? 25,
     });
-    if ((!resendApiKey || !resendFrom) && !endpoint) {
+    if ((!paperboy || !fromEmail) && !endpoint) {
       return { configured: false, sent: 0, failed: 0, queued: queued.length };
     }
 
@@ -58,37 +59,38 @@ export const sendQueued = internalAction({
       }
 
       try {
-        const response =
-          resendApiKey && resendFrom
-            ? await fetch("https://api.resend.com/emails", {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${resendApiKey}`,
-                  "Content-Type": "application/json",
-                  "Idempotency-Key": `task-reminder-${reminder._id}`,
-                },
-                body: JSON.stringify({
-                  from: resendFrom,
-                  to: reminder.email,
-                  subject: reminder.subject,
-                  text: reminder.body,
-                }),
-              })
-            : await fetch(endpoint!, {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                },
-                body: JSON.stringify({
-                  to: reminder.email,
-                  subject: reminder.subject,
-                  text: reminder.body,
-                  orgId: reminder.orgId,
-                  taskId: reminder.taskId,
-                  reminderId: reminder._id,
-                }),
-              });
+        if (paperboy && fromEmail) {
+          const payload = await sendPaperboyEmail(paperboy, {
+            from: fromEmail,
+            to: reminder.email,
+            subject: reminder.subject,
+            text: reminder.body,
+            idempotencyKey: `task-reminder-${reminder._id}`,
+          });
+          await ctx.runMutation(markReminder, {
+            reminderId: reminder._id,
+            status: "sent",
+            providerMessageId: payload.id,
+          });
+          sent += 1;
+          continue;
+        }
+
+        const response = await fetch(endpoint!, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            to: reminder.email,
+            subject: reminder.subject,
+            text: reminder.body,
+            orgId: reminder.orgId,
+            taskId: reminder.taskId,
+            reminderId: reminder._id,
+          }),
+        });
         if (!response.ok) {
           throw new Error(`Email provider returned ${response.status}.`);
         }
