@@ -12,8 +12,11 @@ import { postNotificationStatusValidator } from "./schema";
 import { COMMUNITY_POSTS_SCOPE } from "./emailOptOuts";
 import { htmlToText, postContentHtml, renderPostEmail } from "./emailTemplates";
 import { signUnsubscribe } from "./lib/unsubscribe";
-
-const RESEND_ENDPOINT = "https://api.resend.com/emails";
+import {
+  paperboyConfig,
+  sendPaperboyEmail,
+  type PaperboyConfig,
+} from "./lib/paperboy";
 
 /** Shared context needed to render a post email, independent of recipient. */
 type PostContext = {
@@ -199,7 +202,7 @@ export const contextForPost = internalQuery({
 });
 
 type EmailConfig = {
-  apiKey: string;
+  paperboy: PaperboyConfig;
   fromEmail: string;
   secret: string;
   siteUrl?: string;
@@ -207,18 +210,22 @@ type EmailConfig = {
 
 /** Read + validate the email-sending environment. Null when not configured. */
 function emailConfig(): EmailConfig | null {
-  const apiKey = process.env.RESEND_API_KEY;
+  const paperboy = paperboyConfig();
   const fromEmail =
     process.env.COMMUNITY_POST_FROM_EMAIL ??
-    process.env.RESEND_FROM_EMAIL ??
-    process.env.TASK_REMINDER_FROM_EMAIL;
-  if (!apiKey || !fromEmail) return null;
+    process.env.TASK_REMINDER_FROM_EMAIL ??
+    process.env.RESEND_FROM_EMAIL;
+  if (!paperboy || !fromEmail) return null;
   return {
-    apiKey,
+    paperboy,
     fromEmail,
-    // The unsubscribe secret falls back to the Resend key so signing always
+    // The unsubscribe secret falls back to the Paperboy key so signing always
     // has a key without requiring an extra secret to be provisioned.
-    secret: process.env.UNSUBSCRIBE_SECRET ?? apiKey,
+    secret:
+      process.env.UNSUBSCRIBE_SECRET ??
+      paperboy.apiKey ??
+      process.env.RESEND_API_KEY ??
+      "",
     siteUrl: process.env.CONVEX_SITE_URL?.replace(/\/+$/, ""),
   };
 }
@@ -240,7 +247,7 @@ async function unsubscribeUrl(
   return `${config.siteUrl}/email/unsubscribe?token=${encodeURIComponent(token)}`;
 }
 
-/** Send one post email via Resend. Returns the final delivery state. */
+/** Send one post email via Paperboy. Returns the final delivery state. */
 async function sendOne(
   config: EmailConfig,
   context: PostContext,
@@ -268,34 +275,19 @@ async function sendOne(
       unsubscribeUrl: unsub,
       recipientName: recipient.name,
     });
-    const response = await fetch(RESEND_ENDPOINT, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.apiKey}`,
-        "Content-Type": "application/json",
-        "Idempotency-Key": `post-notif-${recipient.notificationId}`,
-      },
-      body: JSON.stringify({
-        from: config.fromEmail,
-        to: recipient.email,
-        subject,
-        html,
-        text,
-        headers: {
-          "List-Unsubscribe": `<${unsub}>`,
-          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-        },
-      }),
+    // Paperboy has no custom headers field, so List-Unsubscribe lives in the
+    // body link only.
+    const payload = await sendPaperboyEmail(config.paperboy, {
+      from: config.fromEmail,
+      to: recipient.email,
+      subject,
+      html,
+      text,
+      idempotencyKey: `post-notif-${recipient.notificationId}`,
     });
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      throw new Error(`Resend returned ${response.status}. ${detail}`.trim());
-    }
-    const payload = await response.json().catch(() => ({}));
     return {
       status: "sent",
-      providerMessageId:
-        typeof payload.id === "string" ? payload.id : undefined,
+      providerMessageId: payload.id,
     };
   } catch (err) {
     return {
